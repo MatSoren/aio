@@ -6,3 +6,4 @@ build/
 
 # Salida de scripts/smoke.sh
 /.smoke/
+dump.rdb
