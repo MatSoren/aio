@@ -138,9 +138,10 @@ EOF
   (cd "$proj/apps/backend" && npx tsx src/seeds/index.ts) >/dev/null || fail "seed failed"
   ok "seeded"
 
-  # tsx straight from the workspace bin, not via `npx` or a subshell: `$!` has to be tsx itself
-  # (which relays SIGTERM to its node child). With `npx`/a subshell in between, the kill below hits
-  # only the wrapper, and the previous combo's server keeps port 3299 for the next one.
+  # `$!` has to be tsx itself (which relays SIGTERM to its node child), so it runs straight from the
+  # workspace bin — not via `npx` — and `exec` replaces the subshell with it. With a wrapper process
+  # in between, the kill below hits only the wrapper, and the previous combo's server keeps port
+  # 3299 for the next one.
   (cd "$proj/apps/backend" && exec "$proj/node_modules/.bin/tsx" src/index.ts) >/tmp/aio-smoke-server.log 2>&1 &
   SERVER_PID=$!
   wait_for_http "http://localhost:3299/api/v1/health"
@@ -188,7 +189,13 @@ EOF
     -H 'Content-Type: application/json' \
     -d '{"email":"smoke@example.com","password":"SuperSecret123"}'
   echo "$BODY" | grep -q '"code":"INVALID_CREDENTIALS"' || fail "password compare is not case-sensitive"
-  ok "credentials verified: duplicate-by-case register rejected, password trimmed but case-sensitive"
+  # bcrypt's 72-byte cap: a longer password never reaches the compare, on login or register.
+  long_pw="$(printf 'a%.0s' $(seq 1 73))"
+  assert_status 400 -X POST "http://localhost:3299/api/v1/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d "{\"email\":\"smoke@example.com\",\"password\":\"$long_pw\"}"
+  echo "$BODY" | grep -q '"code":"INVALID_BODY"' || fail "73-byte password was not rejected"
+  ok "credentials verified: duplicate-by-case register rejected, password trimmed, case-sensitive, 72-byte cap"
 
   assert_status 400 -X POST "http://localhost:3299/api/v1/auth/login" \
     -H 'Content-Type: application/json' -d '{"email":"not-an-email"}'
