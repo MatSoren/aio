@@ -138,7 +138,10 @@ EOF
   (cd "$proj/apps/backend" && npx tsx src/seeds/index.ts) >/dev/null || fail "seed failed"
   ok "seeded"
 
-  (cd "$proj/apps/backend" && npx tsx src/index.ts) >/tmp/aio-smoke-server.log 2>&1 &
+  # tsx straight from the workspace bin, not via `npx` or a subshell: `$!` has to be tsx itself
+  # (which relays SIGTERM to its node child). With `npx`/a subshell in between, the kill below hits
+  # only the wrapper, and the previous combo's server keeps port 3299 for the next one.
+  (cd "$proj/apps/backend" && exec "$proj/node_modules/.bin/tsx" src/index.ts) >/tmp/aio-smoke-server.log 2>&1 &
   SERVER_PID=$!
   wait_for_http "http://localhost:3299/api/v1/health"
 
@@ -171,6 +174,22 @@ EOF
   echo "$BODY" | grep -q '"code":"INVALID_REFRESH_TOKEN"' || fail "replayed refresh token was not rejected"
   ok "auth verified: case-insensitive login, rotated refresh token rejected on replay"
 
+  # Same email with different casing/whitespace is the same account on register too.
+  assert_status 409 -X POST "http://localhost:3299/api/v1/auth/register" \
+    -H 'Content-Type: application/json' \
+    -d '{"email":" SMOKE@example.com  ","password":"anothersecret123"}'
+  echo "$BODY" | grep -q '"code":"EMAIL_ALREADY_EXISTS"' || fail "differently-cased email registered twice"
+
+  # Passwords: trimmed, but still case-sensitive.
+  assert_status 200 -X POST "http://localhost:3299/api/v1/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"smoke@example.com","password":"  supersecret123 "}'
+  assert_status 401 -X POST "http://localhost:3299/api/v1/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"smoke@example.com","password":"SuperSecret123"}'
+  echo "$BODY" | grep -q '"code":"INVALID_CREDENTIALS"' || fail "password compare is not case-sensitive"
+  ok "credentials verified: duplicate-by-case register rejected, password trimmed but case-sensitive"
+
   assert_status 400 -X POST "http://localhost:3299/api/v1/auth/login" \
     -H 'Content-Type: application/json' -d '{"email":"not-an-email"}'
   echo "$BODY" | grep -q '"code":"INVALID_BODY"' || fail "malformed login did not return INVALID_BODY"
@@ -180,6 +199,7 @@ EOF
   ok "error envelope verified: 200 / 201 / 400 INVALID_BODY / 404 all through ApiResponse"
 
   kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
   unset SERVER_PID
 
   if [ "$redis" = "1" ]; then

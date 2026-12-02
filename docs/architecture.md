@@ -226,7 +226,12 @@ rotation would hand back the token it was retiring. A refresh token is never sto
 hash, so a stolen database dump can't be replayed into new sessions — it can, at most, confirm a
 token *was* issued, which is already public information the token holder has anyway. Emails are
 normalized (trimmed + lowercased) by the shared `EmailSchema` in contracts before the format
-check, so `Juan@Mail.com` and `juan@mail.com` are the same account on register and login.
+check, so `Juan@Mail.com` and `juan@mail.com` are the same account on register and login; code that
+touches `User.email` outside a request body (seeds, scripts) uses the same `normalizeEmail` helper
+the schema is built on. Passwords stay case-sensitive but are trimmed by the shared `PasswordSchema`
+(register and login both build on it, with their own length rule on top), so a trailing space from
+autofill or a paste doesn't silently become part of the secret — and the string that gets hashed is
+always the same one login compares against. Any change/reset-password body must reuse it.
 `jsonwebtoken`'s own `TokenExpiredError`/`JsonWebTokenError` get translated into the two different
 error codes a client actually needs to distinguish (`TOKEN_EXPIRED` — the *expected* case, refresh
 and retry silently — versus `INVALID_TOKEN` — something is actually wrong, force a re-login).
@@ -245,9 +250,15 @@ Two consequences to know before adopting this, both deliberate trade-offs of the
   the compare-and-swap above runs on that row instead of on `User`.
 - **Existing data isn't normalized by the contract.** A project that adopts `EmailSchema` (or the
   SHA-256 refresh hash) after it already has users needs a one-off migration: lowercase and trim the
-  stored emails (`UPDATE "User" SET email = lower(trim(email))`, resolving any case-duplicates
-  first), or those accounts can no longer log in. Stored bcrypt refresh hashes simply stop matching,
-  which forces every user to log in once — no migration needed for that one.
+  stored emails, or those accounts can no longer log in. Look for collisions first —
+  `SELECT lower(trim(email)), array_agg(email) FROM "User" GROUP BY 1 HAVING count(*) > 1` — and
+  merge or rename those accounts by hand (which one survives is a product decision, not a script's);
+  only then run `UPDATE "User" SET email = lower(trim(email)) WHERE email <> lower(trim(email))`,
+  which the unique index would otherwise reject. Stored bcrypt refresh hashes simply stop matching,
+  which forces every user to log in once — no migration needed for that one. Adopting
+  `PasswordSchema` has no migration at all, and one edge case: an account whose password was set
+  *with* leading/trailing spaces can no longer log in (the hash covers the spaces, login now strips
+  them) and has to go through a password reset.
 
 ## Optional modules
 

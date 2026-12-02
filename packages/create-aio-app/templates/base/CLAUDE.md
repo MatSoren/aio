@@ -228,6 +228,13 @@ Convención por entidad (un archivo por dominio, con barrel `index.ts`):
 Los tipos **siempre se derivan con `z.infer<typeof Schema>`**, nunca se escriben a mano — así el
 tipo y la validación en runtime no pueden divergir.
 
+Credenciales: todo email que identifique una cuenta usa `EmailSchema` (trim + lowercase antes de
+validar formato) y toda password usa `PasswordSchema` (trim, case-sensitive) con su regla de largo
+encima — también un futuro endpoint de cambio/reset de password, o la password guardada no
+coincidiría con la del login. Código que toca `User.email` sin pasar por un schema (seeds, scripts)
+usa `normalizeEmail()` / `normalizePassword()` de contracts: el índice único de Postgres distingue
+mayúsculas, así que un email sin normalizar es una segunda cuenta a la que nadie puede loguearse.
+
 `src/common/serialized.ts` exporta `SerializeDates<T>`: convierte recursivamente todo `Date` en
 `string` — es el puente entre el dominio del backend (`Date`) y el transporte JSON (ISO string). Un
 `PublicXResponse` que serializa un modelo Prisma con campos `Date` se tipa
